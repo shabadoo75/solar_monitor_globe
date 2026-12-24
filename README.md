@@ -6,9 +6,13 @@ Turn your LIFX smart globe into a solar, battery and grid indicator!
 | --- | --- |
 | Yellow through orange to red | Buying from the grid, redder as you buy more |
 | Green through cyan to blue | Selling to the grid, bluer as you sell more |
+| Fire | Buying more than 5 kW |
+| Freezing to ice | Selling more than 2 kW |
 | White | Nothing to or from the grid. Warm white means the battery is low, cool white means it is full |
 
-The brightness shows how much power your house is using.
+The brightness shows how much power your house is using, except during the fire
+and ice animations. Change when those start with `fire_above` and `ice_above` in
+`settings.ini`. They need a light with a grid of zones, such as a LIFX Candle.
 
 Works with Sigenergy systems, read directly over your home network. Solar from
 another brand of inverter is included if it shows up in your mySigen app.
