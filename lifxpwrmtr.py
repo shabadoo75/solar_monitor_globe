@@ -14,6 +14,10 @@ STATE_SERVICE = 3
 ACKNOWLEDGEMENT = 45
 SET_COLOR = 102
 
+# Weak wifi can drop packets for many seconds, so keep trying for half a minute
+TRIES = 20
+WAIT = 1.5  # seconds to listen after each try
+
 HEADER = struct.Struct('<HHI8s6xBB8xH2x')
 
 TRANSITION_MS = 3000
@@ -96,7 +100,7 @@ class Light:
       raise LightError('the light was not found on this network')
     return address
 
-  def _send(self, address, kind, payload, reply_kind, tries=4, wait=1):
+  def _send(self, address, kind, payload, reply_kind):
     """Send until the light replies. Returns the address it replied from."""
     self.sequence = (self.sequence + 1) % 256
     broadcast = kind == GET_SERVICE
@@ -109,10 +113,10 @@ class Light:
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
       sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-      for _ in range(tries):
+      for _ in range(TRIES):
         try:
           sock.sendto(packet, address)
-          deadline = time.monotonic() + wait
+          deadline = time.monotonic() + WAIT
           while (left := deadline - time.monotonic()) > 0:
             sock.settimeout(left)
             data, sender = sock.recvfrom(1024)

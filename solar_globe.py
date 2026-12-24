@@ -61,7 +61,10 @@ def describe(flow):
 
 def run_samples(light, scale):
   for name, flow in SAMPLES.items():
-    print(f"{name}: {show(light, flow, scale)}")
+    try:
+      print(f"{name}: {show(light, flow, scale)}")
+    except lifxpwrmtr.LightError as e:
+      print(f"{name}: failed, {e}")
     time.sleep(5)
 
 
@@ -103,10 +106,7 @@ def main():
   scale = settings['scale']
 
   if args.sample:
-    try:
-      run_samples(light, scale)
-    except lifxpwrmtr.LightError as e:
-      sys.exit(str(e))
+    run_samples(light, scale)
     return
 
   account = settings['sigenergy']

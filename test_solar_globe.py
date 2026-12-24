@@ -49,6 +49,7 @@ class FakeGlobe:
       self.sock.sendto(lifxpwrmtr.HEADER.pack(36, frame, source, target, 0, seq, 45), sender)
 
 
+@mock.patch.object(lifxpwrmtr, 'WAIT', 0.05)
 class LightTest(unittest.TestCase):
 
   def light(self, globe):
@@ -80,7 +81,7 @@ class LightTest(unittest.TestCase):
     self.assertEqual(globe.colours[0][2], 65535)
 
   def test_resends_when_a_packet_is_lost(self):
-    globe = FakeGlobe(ignore=1)
+    globe = FakeGlobe(ignore=10)
     self.light(globe).set_white(50, 50)
     self.assertEqual(len(globe.colours), 1)
 
