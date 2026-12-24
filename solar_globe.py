@@ -3,9 +3,12 @@
 
 import argparse
 import configparser
+import dataclasses
 import logging
+import statistics
 import sys
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -121,12 +124,13 @@ def run_samples(light, scale):
 def run(source, light, scale, interval):
   # Read the inverter in the background, because it can be slow to answer and the
   # light has to keep moving
+  battery = deque(maxlen=3)
   with ThreadPoolExecutor(1) as background:
     try:
       while True:
         reading = background.submit(source.get_power_flow)
         animate_until(reading.done, light)
-        update(reading.result, light, scale)
+        update(reading.result, light, scale, battery)
         animate_for(interval, light)
     except KeyboardInterrupt:
       print('Stopping')
@@ -134,11 +138,17 @@ def run(source, light, scale, interval):
       light.stop_wave()
 
 
-def update(read, light, scale):
-  """Returns True if the light now shows a fresh reading."""
+def update(read, light, scale, recent_battery):
+  """Returns True if the light now shows a fresh reading.
+
+  When the house load jumps, the inverter's figures disagree for one reading and the
+  battery seems to charge or discharge. The middle of the recent readings ignores that.
+  """
   try:
     flow = read()
-    log.info('%s: %s', describe(flow), show(light, flow, scale))
+    recent_battery.append(flow.battery)
+    steady = dataclasses.replace(flow, battery=statistics.median(recent_battery))
+    log.info('%s: %s', describe(flow), show(light, steady, scale))
     return True
   except (sigenergy.SigenergyError, lifxpwrmtr.LightError) as e:
     log.warning('not updated: %s', e)
@@ -174,7 +184,7 @@ def main():
 
   source = sigenergy.Sigenergy(settings['sigenergy']['host'])
   if args.once:
-    updated = update(source.get_power_flow, light, scale)
+    updated = update(source.get_power_flow, light, scale, [])
     sys.exit(0 if updated else 1)
   run(source, light, scale, settings['sigenergy'].getfloat('interval'))
 

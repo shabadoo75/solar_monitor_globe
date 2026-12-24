@@ -150,6 +150,18 @@ class LightTest(unittest.TestCase):
     self.assertGreaterEqual(rows[0] - rows[-1], 2)
     self.assertEqual(len(globe.colours), 1)  # the wave was not interrupted
 
+  def test_one_odd_battery_reading_is_ignored(self):
+    light = self.light(FakeGlobe())
+    recent = solar_globe.deque(maxlen=3)
+    speeds = []
+    with self.assertLogs('solar_globe', 'INFO'):
+      for kw in (0.03, 0.03, 1.78, 0.05, -1, -1):
+        self.assertTrue(solar_globe.update(
+            lambda: PowerFlow(0, 1, -1, kw, 50), light, scale(), recent))
+        speeds.append(light.speed)
+    self.assertEqual(speeds[:5], [0] * 5)
+    self.assertLess(speeds[5], 0)
+
   def test_speed_follows_battery_power(self):
     speeds = [solar_globe.battery_speed(kw, scale()) for kw in (0.05, 0.2, 2, 5, 9)]
     self.assertEqual(speeds[0], 0)
@@ -299,7 +311,7 @@ class SigenergyTest(unittest.TestCase):
   def test_failed_reading_does_not_stop_the_loop(self):
     self.server.drop = 99
     with self.assertLogs('solar_globe', 'WARNING'):
-      self.assertFalse(solar_globe.update(self.source.get_power_flow, None, scale()))
+      self.assertFalse(solar_globe.update(self.source.get_power_flow, None, scale(), []))
 
   def test_missing_register_is_an_error(self):
     del self.server.registers[30194]
