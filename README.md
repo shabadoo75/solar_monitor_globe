@@ -1,24 +1,39 @@
 # Solar monitoring globe
 
-Turn your LIFX smart globe into a solar power and grid consumption indicator!
+Turn your LIFX smart globe into a solar, battery and grid indicator!
 
-The globe will change colour smoothly from yellow through orange to red as you draw more power from the grid, and from green through cyan to blue the more power your solar system puts back in. The amount of power that your house is using determines the brightness.
+| Globe | Meaning |
+| --- | --- |
+| Yellow through orange to red | Buying from the grid, redder as you buy more |
+| Green through cyan to blue | Selling to the grid, bluer as you sell more |
+| White | Nothing to or from the grid. Warm white means the battery is low, cool white means it is full |
 
-Currently only works with SolarEdge inverters
+The brightness shows how much power your house is using.
 
-## setup
+Works with Sigenergy systems, read directly over your home network. Solar from
+another brand of inverter is included if it shows up in your mySigen app.
 
-The monitor requires python3 and a few libraries to run, the easiest way to get up and running is though a python virtual environment:
+## Setup
 
-    python3 -m venv ~/venv/solar
-    pip install solaredge
-    pip install wheel
-    pip install lifxlan
+You need Python 3.10 or later, and nothing else to install.
 
-edit solar_globe.py to add your Solaredge siteid, LIFX MAC address and IP
+1. In the mySigen app, open Settings > Modbus TCP Server Settings and switch it
+   on. Leave the operating mode as it is. Modbus has no password, so never
+   forward port 502 from the internet.
+2. Reserve the inverter's IP address in your router, so that it doesn't change.
+3. Run `cp settings.example.ini settings.ini`, then edit `settings.ini` to add
+   the inverter's IP address and the MAC address of your globe.
 
-create an environment variable SOLAREDGE_API_KEY with the value of yor API key
+Check the globe with made-up readings, then start it for real:
 
-then run solar_globe.py in a loop. e.g.
+    ./solar_globe.py --sample
+    ./solar_globe.py
 
-    while true; do ./solar_globe.py; sleep 10; done
+Stop it with Ctrl+C.
+
+## Tests
+
+    python3 -m unittest
+
+`flame.py` is a separate experiment with lighting the globe's zones one at a
+time. It still needs the `lifxlan` library.
