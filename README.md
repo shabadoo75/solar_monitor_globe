@@ -20,7 +20,7 @@ and ice animations. Change when those start with `fire_above` and `ice_above` in
 animations need a light with a grid of zones, such as a LIFX Candle.
 
 The globe runs the fire and the ice shimmer by itself. The climbing and sinking is
-sent to it five times a second, so it only moves while `solar_globe.py` is running.
+sent to it ten times a second, so it only moves while `solar_globe.py` is running.
 
 Works with Sigenergy systems, read directly over your home network. Solar from
 another brand of inverter is included if it shows up in your mySigen app.

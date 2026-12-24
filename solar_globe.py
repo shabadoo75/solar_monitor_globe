@@ -35,7 +35,7 @@ KEEP_ANIMATION = 0.9
 
 # How fast the light climbs or sinks, in rows of the globe per second
 SLOWEST = 0.6
-FASTEST = 5
+FASTEST = 3  # any faster looks jerky when wifi loses frames
 
 log = logging.getLogger('solar_globe')
 

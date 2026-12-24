@@ -60,8 +60,8 @@ SHIMMER_MS = 8000
 
 # The wave that climbs or sinks while the battery charges or discharges. No LIFX
 # effect does this on a globe, so each frame is sent separately
-FRAME = 0.2  # seconds between frames, LIFX allows 20 messages a second
-FRAME_FADE_MS = 300  # longer than a frame, to smooth over late and lost ones
+FRAME = 0.1  # seconds between frames, LIFX allows 20 messages a second
+FRAME_FADE_MS = 400  # longer than a frame, because weak wifi can lose half of them
 WAVE_DEPTH = 0.75  # how much darker the wave is at its lowest, from 0 to 1
 WAVE_EASE = 1  # seconds, roughly, for the wave to take on a new colour
 WAVE_TIMEOUT = 30  # seconds without an answer before giving up

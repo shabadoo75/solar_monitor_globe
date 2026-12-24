@@ -141,11 +141,11 @@ class LightTest(unittest.TestCase):
     globe = FakeGlobe()
     light = self.light(globe)
     self.assertEqual(self.battery(light, 5), 'white, filling')
-    rows = self.brightest_rows(globe, light, 0.9)[3:]
+    rows = self.brightest_rows(globe, light, 1.4)[3:]
     self.assertEqual(rows, sorted(rows))
     self.assertGreaterEqual(rows[-1] - rows[0], 3)
     self.assertEqual(self.battery(light, -5), 'white, emptying')
-    rows = self.brightest_rows(globe, light, 0.6)
+    rows = self.brightest_rows(globe, light, 0.9)
     self.assertEqual(rows, sorted(rows, reverse=True))
     self.assertGreaterEqual(rows[0] - rows[-1], 2)
     self.assertEqual(len(globe.colours), 1)  # the wave was not interrupted
