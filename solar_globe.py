@@ -15,37 +15,48 @@ from sigenergy import PowerFlow
 SETTINGS = Path(__file__).with_name('settings.ini')
 
 SAMPLES = {
-  'sunny, selling 3 kW':          PowerFlow(5.0, 1.0, 3.0, 1.0, 80),
-  'sunny, selling over the max':  PowerFlow(8.0, 1.0, 7.0, 0.0, 100),
+  'sunny, selling 1.5 kW':        PowerFlow(5.0, 1.0, 1.5, 2.5, 80),
+  'selling an extreme 7 kW':      PowerFlow(8.0, 1.0, 7.0, 0.0, 100),
   'running on a full battery':    PowerFlow(0.0, 2.0, 0.0, -2.0, 95),
   'running on a low battery':     PowerFlow(0.0, 2.0, 0.0, -2.0, 10),
   'buying 1 kW':                  PowerFlow(0.0, 3.0, -1.0, -2.0, 30),
-  'buying over the max':          PowerFlow(0.0, 9.0, -9.0, 0.0, 5),
+  'buying 4.5 kW':                PowerFlow(0.0, 4.5, -4.5, 0.0, 5),
+  'buying an extreme 9 kW':       PowerFlow(0.0, 9.0, -9.0, 0.0, 5),
 }
+
+# An animation carries on until the power is this far below where it started, so
+# that it doesn't keep restarting when the power hovers around that point
+KEEP_ANIMATION = 0.9
 
 log = logging.getLogger('solar_globe')
 
 
 def show(light, flow, scale):
   """Set the light from a power reading and return a description of it."""
-  max_grid = scale.getfloat('max_grid')
   brightness = max(scale.getfloat('min_brightness'),
                    min(100, flow.load / scale.getfloat('max_load') * 100))
   grid = abs(flow.grid_export)
-  intensity = grid / max_grid * 100
+  intensity = grid / scale.getfloat('max_grid') * 100
 
+  fire_above = scale.getfloat('fire_above')
+  ice_above = scale.getfloat('ice_above')
+  if light.effect == lifxpwrmtr.EFFECT_FLAME:
+    fire_above *= KEEP_ANIMATION
+  if light.effect == lifxpwrmtr.EFFECT_MORPH:
+    ice_above *= KEEP_ANIMATION
+
+  if -flow.grid_export > fire_above:
+    light.flame_on()
+    return 'on fire'
+  if flow.grid_export > ice_above:
+    light.blizzard()
+    return 'frozen'
   if grid <= scale.getfloat('grid_deadband'):
     light.set_white(flow.battery_level, brightness)
     return 'white'
   if flow.grid_export < 0:
-    if grid > max_grid:
-      light.flame_on()
-      return 'full red'
     light.set_heat(intensity, brightness)
     return 'yellow to red'
-  if grid > max_grid:
-    light.blizzard()
-    return 'full blue'
   light.set_cool(intensity, brightness)
   return 'green to blue'
 
@@ -65,7 +76,8 @@ def run_samples(light, scale):
       print(f"{name}: {show(light, flow, scale)}")
     except lifxpwrmtr.LightError as e:
       print(f"{name}: failed, {e}")
-    time.sleep(5)
+    time.sleep(15 if light.effect else 5)  # longer for the animations
+  light.stop_effect()
 
 
 def update(source, light, scale):
@@ -114,7 +126,9 @@ def main():
         sys.exit(0 if updated else 1)
       time.sleep(settings['sigenergy'].getfloat('interval'))
   except KeyboardInterrupt:
-    pass
+    if light.effect:
+      print('Stopping the animation')
+      light.stop_effect()
 
 
 if __name__ == '__main__':

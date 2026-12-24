@@ -27,6 +27,9 @@ class FakeGlobe:
   def __init__(self, ignore=0):
     self.ignore = ignore
     self.colours = []
+    self.zones = []
+    self.effects = []
+    self.running = 0
     self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     self.sock.bind(('127.0.0.1', 0))
     self.address = self.sock.getsockname()
@@ -43,11 +46,26 @@ class FakeGlobe:
         continue
       size, frame, source, target, flags, seq, kind = lifxpwrmtr.HEADER.unpack_from(data)
       assert size == len(data) and frame & 0xfff == 1024
-      self.colours.append(struct.unpack('<xHHHHI', data[36:]))
-      self.sock.sendto(lifxpwrmtr.HEADER.pack(36, frame, source, target, 0, seq, 45), sender)
+      payload = data[36:]
+      reply_kind, reply = 45, b''
+      if kind == 102:
+        self.colours.append(struct.unpack('<xHHHHI', payload))
+      elif kind == 715:
+        assert len(payload) == 522
+        self.zones.append(list(struct.iter_unpack('<HHHH', payload[10:])))
+      elif kind == 719:
+        assert len(payload) == 188
+        self.running = payload[6]
+        self.effects.append(self.running)
+      elif kind == 718:
+        reply_kind, reply = 720, struct.pack('<xIB181x', 0, self.running)
+      self.sock.sendto(lifxpwrmtr.HEADER.pack(36 + len(reply), frame, source, target, 0, seq,
+                                              reply_kind) + reply, sender)
 
 
 @mock.patch.object(lifxpwrmtr, 'WAIT', 0.05)
+@mock.patch.object(lifxpwrmtr, 'TRANSITION_MS', 0)
+@mock.patch.object(lifxpwrmtr, 'FREEZE_STEP_MS', 0)
 class LightTest(unittest.TestCase):
 
   def light(self, globe):
@@ -68,15 +86,56 @@ class LightTest(unittest.TestCase):
     saturation = [c[1] for c in globe.colours]
     brightness = [round(c[2] / 655.35) for c in globe.colours]
     kelvin = [c[3] for c in globe.colours]
-    self.assertEqual(hue, [224, 240, 0, 0, 48, 0])
-    self.assertEqual(saturation, [65535, 65535, 0, 0, 65535, 65535])
-    self.assertEqual(brightness, [13, 100, 25, 25, 38, 100])
+    self.assertEqual(hue, [176, 225, 0, 0, 48, 0, 20])
+    self.assertEqual(saturation, [65535, 65535, 0, 0, 65535, 65535, 65535])
+    self.assertEqual(brightness, [13, 40, 25, 25, 38, 56, 100])
     self.assertGreater(kelvin[2], kelvin[3])
 
   def test_high_load_is_capped(self):
     globe = FakeGlobe()
     solar_globe.show(self.light(globe), PowerFlow(0, 20, 0, -20, 50), scale())
     self.assertEqual(globe.colours[0][2], 65535)
+
+  def grid(self, light, kw):
+    return solar_globe.show(light, PowerFlow(0, 5, kw, 0, 50), scale())
+
+  def test_fire_starts_once_and_stops(self):
+    globe = FakeGlobe()
+    light = self.light(globe)
+    self.assertEqual(self.grid(light, -5), 'yellow to red')
+    for kw in (-5.1, -6, -4.6):
+      self.assertEqual(self.grid(light, kw), 'on fire')
+    self.assertEqual(self.grid(light, -4.4), 'yellow to red')
+    self.assertEqual(globe.effects, [0, 3, 0])
+
+  def test_freezes_from_the_bottom_up_then_shimmers(self):
+    globe = FakeGlobe()
+    light = self.light(globe)
+    self.assertEqual(self.grid(light, 2), 'green to blue')
+    for kw in (2.1, 3, 1.9):
+      self.assertEqual(self.grid(light, kw), 'frozen')
+    self.assertEqual(globe.effects, [0, 2])
+    water = struct.unpack('<HHHH', lifxpwrmtr.pack_color(*lifxpwrmtr.WATER))
+    self.assertEqual([zones[:30].count(water) for zones in globe.zones],
+                     [25, 20, 15, 10, 5, 0])
+    self.assertEqual(globe.zones[0][:25], [water] * 25)
+    self.assertEqual(self.grid(light, 1.7), 'green to blue')
+    self.assertEqual(globe.running, 0)
+
+  def test_fire_to_ice(self):
+    globe = FakeGlobe()
+    light = self.light(globe)
+    self.grid(light, -6)
+    self.grid(light, 3)
+    self.assertEqual(globe.effects, [0, 3, 0, 2])
+
+  def test_restarts_when_the_light_lost_power(self):
+    globe = FakeGlobe()
+    light = self.light(globe)
+    self.grid(light, -6)
+    globe.running = 0
+    self.grid(light, -6)
+    self.assertEqual(globe.running, 3)
 
   def test_resends_when_a_packet_is_lost(self):
     globe = FakeGlobe(ignore=10)
