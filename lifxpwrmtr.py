@@ -3,6 +3,7 @@
 Speaks the LIFX LAN protocol directly: https://lan.developer.lifx.com/docs
 """
 
+import math
 import random
 import socket
 import struct
@@ -57,6 +58,14 @@ ICE = [
 ]
 SHIMMER_MS = 8000
 
+# The wave that climbs or sinks while the battery charges or discharges. No LIFX
+# effect does this on a globe, so each frame is sent separately
+FRAME = 0.2  # seconds between frames, LIFX allows 20 messages a second
+FRAME_FADE_MS = 300  # longer than a frame, to smooth over late and lost ones
+WAVE_DEPTH = 0.75  # how much darker the wave is at its lowest, from 0 to 1
+WAVE_EASE = 1  # seconds, roughly, for the wave to take on a new colour
+WAVE_TIMEOUT = 30  # seconds without an answer before giving up
+
 
 class LightError(Exception):
   """The light did not answer."""
@@ -77,11 +86,59 @@ def pack_color(hue, saturation, brightness, kelvin):
                     scale16(brightness, 100), round(kelvin))
 
 
+def zones_payload(zones, transition_ms):
+  colors = b''.join(pack_color(*zone) for zone in zones)
+  # first tile, one tile, visible frame, from the top left
+  return struct.pack('<BBBBBBI512s', 0, 1, 0, 0, 0, COLUMNS, transition_ms, colors)
+
+
 def freeze_frames():
   """Zone colours for each step of ice climbing from the bottom row to the top."""
   for edge in reversed(range(ROWS)):
     yield [WATER if row < edge else FROST if row == edge else ICE[(row + column) % len(ICE)]
            for row in range(ROWS) for column in range(COLUMNS)]
+
+
+def blend(old, new, amount):
+  """Move a colour part of the way to another, amount is from 0 to 1."""
+  # white has no hue of its own, so don't pass through other hues on the way
+  if old[1] == 0:
+    old = (new[0], *old[1:])
+  if new[1] == 0:
+    new = (old[0], *new[1:])
+  return tuple(a + (b - a) * amount for a, b in zip(old, new))
+
+
+def wave_frame(color, height, depth):
+  """Zone colours for a wave with its brightest point this many rows up."""
+  hue, saturation, brightness, kelvin = color
+  zones = []
+  for row in range(ROWS):
+    distance = (ROWS - 1 - row - height) / ROWS
+    dimming = depth * (1 - math.cos(2 * math.pi * distance)) / 2
+    zones += [(hue, saturation, brightness * (1 - dimming), kelvin)] * COLUMNS
+  return zones
+
+
+class Wave:
+  """Where the moving wave is up to."""
+
+  def __init__(self, color):
+    now = time.monotonic()
+    self.color = self.target = color
+    self.depth = 0
+    self.height = 0
+    self.time = now + TRANSITION_MS / 1000  # let the light reach the colour first
+    self.answered = self.time
+
+  def advance(self, speed):
+    now = time.monotonic()
+    elapsed = now - self.time
+    self.time = now
+    amount = 1 - math.exp(-elapsed / WAVE_EASE)
+    self.color = blend(self.color, self.target, amount)
+    self.depth += (WAVE_DEPTH - self.depth) * amount
+    self.height = (self.height + speed * elapsed) % ROWS
 
 
 class Light:
@@ -92,6 +149,9 @@ class Light:
     self.source = random.randrange(2, 2**32)
     self.sequence = 0
     self.effect = None  # not known until the light has been told
+    self.speed = 0  # of the wave, in rows per second: positive is up, 0 is no wave
+    self.wave = None
+    self.wave_sock = None
 
   ##
   # hot colours, for when you're drawing power from the grid
@@ -139,18 +199,43 @@ class Light:
       self._set_effect(EFFECT_OFF)
 
   def set_color(self, hue, saturation, brightness, kelvin):
-    """Hue in degrees, saturation and brightness in percent."""
+    """Hue in degrees, saturation and brightness in percent.
+
+    With a speed set, a wave then moves through the colour as animate is called.
+    """
     self.stop_effect()
-    color = pack_color(hue, saturation, brightness, kelvin)
-    self._request(SET_COLOR, b'\0' + color + struct.pack('<I', TRANSITION_MS))
+    color = (hue, saturation, brightness, kelvin)
+    if self.speed and self.wave:
+      self.wave.target = color  # the next frames take it on
+      return
+    self.wave = None
+    self._request(SET_COLOR, b'\0' + pack_color(*color) + struct.pack('<I', TRANSITION_MS))
+    if self.speed:
+      self.wave = Wave(color)
+
+  def animate(self):
+    """Send the next frame of the wave, if there is one. Call this every FRAME seconds."""
+    if not self.wave or time.monotonic() < self.wave.time:
+      return
+    self.wave.advance(self.speed)
+    frame = wave_frame(self.wave.color, self.wave.height, self.wave.depth)
+    if self._send_frame(zones_payload(frame, FRAME_FADE_MS)):
+      self.wave.answered = time.monotonic()
+    elif time.monotonic() - self.wave.answered > WAVE_TIMEOUT:
+      self.wave = None  # so that the next colour looks for the light again
+      raise LightError('the light stopped answering')
+
+  def stop_wave(self):
+    """Leave the light on a solid colour."""
+    self.speed = 0
+    if self.wave:
+      self.set_color(*self.wave.target)
 
   def _set_zones(self, zones, transition_ms):
-    colors = b''.join(pack_color(*zone) for zone in zones)
-    # first tile, one tile, visible frame, from the top left
-    payload = struct.pack('<BBBBBBI512s', 0, 1, 0, 0, 0, COLUMNS, transition_ms, colors)
-    self._request(SET_64, payload)
+    self._request(SET_64, zones_payload(zones, transition_ms))
 
   def _set_effect(self, effect, cycle_ms=0, palette=()):
+    self.wave = None
     self.effect = None  # if this fails, the light may or may not have changed
     colors = b''.join(pack_color(*color) for color in palette)
     self._request(SET_TILE_EFFECT, TILE_EFFECT.pack(
@@ -180,17 +265,42 @@ class Light:
       raise LightError('the light was not found on this network')
     return reply[0]
 
-  def _send(self, address, kind, payload, reply_kind):
-    """Send until the light replies. Returns the reply's address and payload."""
+  def _send_frame(self, payload):
+    """Send once without waiting. Returns True if the light answered an earlier frame.
+
+    A lost frame is not worth repeating, because the next one replaces it.
+    """
+    if not self.wave_sock:
+      self.wave_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+      self.wave_sock.setblocking(False)
+    answered = False
+    try:
+      while True:
+        data, _ = self.wave_sock.recvfrom(1024)
+        if len(data) >= HEADER.size:
+          _, _, source, target, _, _, kind = HEADER.unpack_from(data)
+          answered |= (source, target, kind) == (self.source, self.target, ACKNOWLEDGEMENT)
+    except OSError:
+      pass  # nothing more to read
+    try:
+      self.wave_sock.sendto(self._packet(SET_64, payload, ACKNOWLEDGEMENT), self.address)
+    except OSError:
+      pass  # the same as a lost frame
+    return answered
+
+  def _packet(self, kind, payload, reply_kind):
     self.sequence = (self.sequence + 1) % 256
     broadcast = kind == GET_SERVICE
     # protocol 1024 + addressable bit, and the tagged bit to reach every light
     frame = 1024 | 1 << 12 | broadcast << 13
     flags = 2 if reply_kind == ACKNOWLEDGEMENT else 0
-    packet = HEADER.pack(HEADER.size + len(payload), frame, self.source,
-                         bytes(8) if broadcast else self.target,
-                         flags, self.sequence, kind) + payload
+    return HEADER.pack(HEADER.size + len(payload), frame, self.source,
+                       bytes(8) if broadcast else self.target,
+                       flags, self.sequence, kind) + payload
 
+  def _send(self, address, kind, payload, reply_kind):
+    """Send until the light replies. Returns the reply's address and payload."""
+    packet = self._packet(kind, payload, reply_kind)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
       sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
       for _ in range(TRIES):
