@@ -8,5 +8,5 @@ __pycache__/
 *$py.class
 
 
-# local settings, contains a password
+# local settings
 settings.ini

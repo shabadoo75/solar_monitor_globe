@@ -74,8 +74,6 @@ def update(source, light, scale):
     flow = source.get_power_flow()
     log.info('%s: %s', describe(flow), show(light, flow, scale))
     return True
-  except sigenergy.LoginError:
-    raise
   except (sigenergy.SigenergyError, lifxpwrmtr.LightError) as e:
     log.warning('not updated: %s', e)
     return False
@@ -90,14 +88,13 @@ def main():
   args = parser.parse_args()
   logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s')
 
-  # no interpolation, so that a password can contain a % sign
-  settings = configparser.ConfigParser(interpolation=None)
+  settings = configparser.ConfigParser()
   settings.read(SETTINGS.with_name('settings.example.ini'))
   if not settings.read(SETTINGS):
     sys.exit('settings.ini is missing: copy settings.example.ini and fill it in')
   required = [('light', 'mac')]
   if not args.sample:
-    required += [('sigenergy', k) for k in ('username', 'password', 'system_id')]
+    required += [('sigenergy', 'host')]
   missing = [k for section, k in required if not settings[section][k]]
   if missing:
     sys.exit(f"settings.ini has no value for: {', '.join(missing)}")
@@ -109,17 +106,13 @@ def main():
     run_samples(light, scale)
     return
 
-  account = settings['sigenergy']
-  source = sigenergy.Sigenergy(account['username'], account['password'],
-                               account['system_id'], account['region'])
+  source = sigenergy.Sigenergy(settings['sigenergy']['host'])
   try:
     while True:
       updated = update(source, light, scale)
       if args.once:
         sys.exit(0 if updated else 1)
-      time.sleep(sigenergy.MIN_INTERVAL)
-  except sigenergy.LoginError as e:
-    sys.exit(f"{e}. Check the username and password in settings.ini")
+      time.sleep(settings['sigenergy'].getfloat('interval'))
   except KeyboardInterrupt:
     pass
 

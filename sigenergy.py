@@ -1,29 +1,29 @@
-"""Read live power flow from the Sigenergy cloud (OpenAPI).
+"""Read live power flow from a Sigenergy system over the home network.
 
-Signs in with a mySigen username and password. That route only reads data and
-does not need the system to be "onboarded", which can change its operating mode.
-Docs: https://developer.sigencloud.com/user/api/document/36
+Uses Modbus TCP, which the owner can switch on in mySigen under
+Settings > Modbus TCP Server Settings. This only ever reads.
 """
 
-import json
-import math
-import time
-import urllib.error
-import urllib.request
+import socket
+import struct
 from dataclasses import dataclass
 
-# The cloud allows one energy flow request per system every five minutes
-MIN_INTERVAL = 300
+PORT = 502
+TIMEOUT = 5
+TRIES = 4
+PLANT_UNIT = 247  # the unit number that answers for the whole system
+READ_INPUT_REGISTERS = 4
 
-AUTH_ERRORS = (11002, 11003)
+# register addresses, all powers are in watts
+GRID_POWER = 30005         # positive: buying, negative: selling
+BATTERY_LEVEL = 30014      # tenths of a percent
+SIGENERGY_SOLAR = 30035
+THIRD_PARTY_SOLAR = 30194  # another brand of inverter, such as SolarEdge
+LOAD_POWER = 30284
 
 
 class SigenergyError(Exception):
-  """The cloud could not be reached or refused the request. Worth retrying."""
-
-
-class LoginError(SigenergyError):
-  """The username or password was rejected. Retrying can lock the account."""
+  """The inverter could not be read."""
 
 
 @dataclass
@@ -36,78 +36,54 @@ class PowerFlow:
   battery_level: float  # percent
 
 
-def parse_flow(data):
-  try:
-    solar, load, grid, battery, level = (
-      float(data[k])
-      for k in ('pvPower', 'loadPower', 'gridPower', 'batteryPower', 'batterySoc'))
-  except (KeyError, TypeError, ValueError) as e:
-    raise SigenergyError(f"unexpected energy flow data: {data}") from e
-
-  # Sigenergy's docs say a positive gridPower is selling, but other projects
-  # report the opposite. Take the direction from the energy balance instead:
-  # whatever solar is left after the house and battery goes to the grid.
-  grid_export = math.copysign(grid, solar - load - battery)
-  return PowerFlow(solar, load, grid_export, battery, level)
-
-
 class Sigenergy:
 
-  def __init__(self, username, password, system_id, region='aus', base_url=None):
-    self.username = username
-    self.password = password
-    self.system_id = system_id
-    self.base_url = base_url or f"https://openapi-{region}.sigencloud.com"
-    self.token = None
-    self.token_expires = 0
+  def __init__(self, host, port=PORT):
+    self.address = (host, port)
 
   def get_power_flow(self):
-    if time.time() >= self.token_expires:
-      self._login()
-    data = self._request(f"/openapi/systems/{self.system_id}/energyFlow")
-    return parse_flow(data)
+    for attempt in range(TRIES):
+      try:
+        return self._read_power_flow()
+      except (OSError, EOFError) as e:
+        error = e
+    raise SigenergyError(f"no answer from the inverter at {self.address[0]}: {error}")
 
-  def _login(self):
-    self.token = None
-    data = self._request('/openapi/auth/login/password',
-                         {'username': self.username, 'password': self.password})
-    try:
-      self.token = data['accessToken']
-      lifetime = float(data['expiresIn'])
-    except (KeyError, TypeError, ValueError) as e:
-      raise SigenergyError('unexpected login response') from e
-    # renew ten minutes early
-    self.token_expires = time.time() + lifetime - 600
+  def _read_power_flow(self):
+    with (socket.create_connection(self.address, TIMEOUT) as sock,
+          sock.makefile('rwb') as stream):
+      solar = (read_kw(stream, SIGENERGY_SOLAR) + read_kw(stream, THIRD_PARTY_SOLAR))
+      grid = read_kw(stream, GRID_POWER)
+      load = read_kw(stream, LOAD_POWER)
+      level, = struct.unpack('>H', read_registers(stream, BATTERY_LEVEL, 1))
+    # The inverter's own battery reading includes what the system itself uses,
+    # so take the battery to be whatever balances the rest, as mySigen does
+    return PowerFlow(solar, load, -grid, solar + grid - load, level / 10)
 
-  def _request(self, path, body=None):
-    headers = {'Content-Type': 'application/json'}
-    if self.token:
-      headers['Authorization'] = f"Bearer {self.token}"
-    request = urllib.request.Request(
-      self.base_url + path,
-      data=json.dumps(body).encode() if body else None,
-      headers=headers)
 
-    try:
-      with urllib.request.urlopen(request, timeout=30) as response:
-        reply = json.load(response)
-      code = reply['code']
-      data = reply.get('data')
-      # some responses hold their data as a string of JSON
-      if code == 0 and isinstance(data, str):
-        data = json.loads(data)
-    except urllib.error.HTTPError as e:
-      if e.code == 401:
-        self.token_expires = 0
-      raise SigenergyError(f"HTTP {e.code} from {path}") from e
-    except (OSError, ValueError, KeyError, TypeError) as e:
-      raise SigenergyError(f"no usable reply from {path}: {e}") from e
+def read_kw(stream, address):
+  watts, = struct.unpack('>i', read_registers(stream, address, 2))
+  return watts / 1000
 
-    if code in AUTH_ERRORS:
-      self.token_expires = 0
-      # only a rejected password is final; a rejected token is renewed next time
-      if body:
-        raise LoginError(f"sign-in rejected: {reply.get('msg')} (code {code})")
-    if code != 0:
-      raise SigenergyError(f"{reply.get('msg')} (code {code})")
-    return data
+
+def read_registers(stream, address, count):
+  """Read registers from the plant and return their raw bytes."""
+  request = struct.pack('>BBHH', PLANT_UNIT, READ_INPUT_REGISTERS, address, count)
+  stream.write(struct.pack('>HHH', address, 0, len(request)) + request)
+  stream.flush()
+
+  transaction, _, length = struct.unpack('>HHH', read_exactly(stream, 6))
+  reply = read_exactly(stream, length)
+  if len(reply) == 3 and reply[1] == READ_INPUT_REGISTERS | 0x80:
+    raise SigenergyError(f"the inverter refused to read register {address} (code {reply[2]})")
+  expected = bytes([PLANT_UNIT, READ_INPUT_REGISTERS, count * 2])
+  if transaction != address or reply[:3] != expected or len(reply) != 3 + count * 2:
+    raise SigenergyError(f"unexpected reply for register {address}")
+  return reply[3:]
+
+
+def read_exactly(stream, size):
+  data = stream.read(size)
+  if len(data) != size:
+    raise EOFError('connection closed early')
+  return data

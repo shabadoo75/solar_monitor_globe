@@ -10,26 +10,26 @@ Turn your LIFX smart globe into a solar, battery and grid indicator!
 
 The brightness shows how much power your house is using.
 
-Works with Sigenergy systems, through the Sigenergy cloud. Solar from another
-brand of inverter is included if it shows up in your mySigen app.
+Works with Sigenergy systems, read directly over your home network. Solar from
+another brand of inverter is included if it shows up in your mySigen app.
 
 ## Setup
 
 You need Python 3.10 or later, and nothing else to install.
 
-    cp settings.example.ini settings.ini
-    chmod 600 settings.ini
-
-Edit `settings.ini` to add your mySigen username and password, your system ID
-(in mySigen under Settings > About) and the MAC address of your globe.
+1. In the mySigen app, open Settings > Modbus TCP Server Settings and switch it
+   on. Leave the operating mode as it is. Modbus has no password, so never
+   forward port 502 from the internet.
+2. Reserve the inverter's IP address in your router, so that it doesn't change.
+3. Run `cp settings.example.ini settings.ini`, then edit `settings.ini` to add
+   the inverter's IP address and the MAC address of your globe.
 
 Check the globe with made-up readings, then start it for real:
 
     ./solar_globe.py --sample
     ./solar_globe.py
 
-It updates every five minutes, which is the most often that Sigenergy's cloud
-allows. Stop it with Ctrl+C.
+Stop it with Ctrl+C.
 
 ## Tests
 

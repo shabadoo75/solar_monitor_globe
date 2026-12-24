@@ -1,10 +1,9 @@
 import configparser
-import json
 import socket
+import socketserver
 import struct
 import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -14,7 +13,6 @@ import solar_globe
 from sigenergy import PowerFlow
 
 MAC = 'D0:73:D5:00:00:01'
-FLOW = {'pvPower': 5, 'loadPower': 1, 'gridPower': 3, 'batteryPower': 1, 'batterySoc': 80}
 
 
 def scale():
@@ -94,76 +92,68 @@ class LightTest(unittest.TestCase):
     self.assertEqual(len(new.colours), 1)
 
 
+class FakeInverter(socketserver.StreamRequestHandler):
+  """Answers Modbus reads of the plant from the server's registers."""
+
+  def handle(self):
+    self.server.connections += 1
+    if self.server.drop:
+      self.server.drop -= 1
+      return
+    while request := self.rfile.read(12):
+      transaction, _, _, unit, function, address, count = struct.unpack('>HHHBBHH', request)
+      assert (unit, function) == (247, 4)
+      if address in self.server.registers:
+        data = self.server.registers[address]
+        assert len(data) == count * 2
+        reply = bytes([unit, function, len(data)]) + data
+      else:
+        reply = bytes([unit, function | 0x80, 2])
+      self.wfile.write(struct.pack('>HHH', transaction, 0, len(reply)) + reply)
+
+
 class SigenergyTest(unittest.TestCase):
 
   def setUp(self):
-    self.requests = requests = []
-    self.login = {'code': 0, 'data': json.dumps({'accessToken': 'T', 'expiresIn': 43199})}
-    self.flow = {'code': 0, 'data': FLOW}
-    test = self
+    self.server = socketserver.ThreadingTCPServer(('127.0.0.1', 0), FakeInverter)
+    self.server.connections = 0
+    self.server.drop = 0
+    self.server.registers = {30014: struct.pack('>H', 701)}
+    self.set_watts(grid=-3000, solar=0, other_solar=5000, load=1000)
+    threading.Thread(target=self.server.serve_forever, daemon=True).start()
+    self.addCleanup(self.server.server_close)
+    self.addCleanup(self.server.shutdown)
+    self.source = sigenergy.Sigenergy(*self.server.server_address)
 
-    class Handler(BaseHTTPRequestHandler):
-      def reply(self, body):
-        requests.append((self.path, self.headers.get('Authorization')))
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(json.dumps(body).encode())
+  def set_watts(self, grid, solar, other_solar, load):
+    for address, watts in ((30005, grid), (30035, solar), (30194, other_solar), (30284, load)):
+      self.server.registers[address] = struct.pack('>i', watts)
 
-      def do_POST(self):
-        self.rfile.read(int(self.headers['Content-Length']))
-        self.reply(test.login)
+  def test_selling_while_charging(self):
+    self.assertEqual(self.source.get_power_flow(), PowerFlow(5, 1, 3, 1, 70.1))
 
-      def do_GET(self):
-        self.reply(test.flow)
+  def test_buying_while_discharging(self):
+    self.set_watts(grid=1000, solar=0, other_solar=0, load=3000)
+    self.assertEqual(self.source.get_power_flow(), PowerFlow(0, 3, -1, -2, 70.1))
 
-      def log_message(self, *args):
-        pass
+  def test_both_solar_inverters_are_added(self):
+    self.set_watts(grid=0, solar=1000, other_solar=2000, load=3000)
+    self.assertEqual(self.source.get_power_flow().solar, 3)
 
-    server = HTTPServer(('127.0.0.1', 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    self.addCleanup(server.server_close)
-    self.addCleanup(server.shutdown)
-    self.source = sigenergy.Sigenergy(
-      'user', 'pass', 'SYS', base_url=f"http://127.0.0.1:{server.server_port}")
-
-  def test_reads_flow_and_signs_in_once(self):
-    self.assertEqual(self.source.get_power_flow(), PowerFlow(5, 1, 3, 1, 80))
-    self.flow = {'code': 0, 'data': json.dumps(FLOW)}
+  def test_tries_again_when_the_connection_drops(self):
+    self.server.drop = 2
     self.source.get_power_flow()
-    energy = ('/openapi/systems/SYS/energyFlow', 'Bearer T')
-    self.assertEqual(self.requests,
-                     [('/openapi/auth/login/password', None), energy, energy])
+    self.assertEqual(self.server.connections, 3)
 
-  def test_rejected_password_is_final(self):
-    self.login = {'code': 11003, 'msg': 'authentication failed', 'data': None}
-    with self.assertRaises(sigenergy.LoginError):
-      self.source.get_power_flow()
-
-  def test_rejected_token_signs_in_again(self):
-    self.source.get_power_flow()
-    self.flow = {'code': 11003, 'msg': 'authentication failed', 'data': None}
-    with self.assertRaises(sigenergy.SigenergyError) as caught:
-      self.source.get_power_flow()
-    self.assertNotIsInstance(caught.exception, sigenergy.LoginError)
-    self.flow = {'code': 0, 'data': FLOW}
-    self.source.get_power_flow()
-    self.assertEqual(sum('login' in path for path, _ in self.requests), 2)
-
-  def test_rate_limit_does_not_stop_the_loop(self):
-    self.flow = {'code': 1110, 'msg': 'access restriction', 'data': None}
+  def test_failed_reading_does_not_stop_the_loop(self):
+    self.server.drop = 99
     with self.assertLogs('solar_globe', 'WARNING'):
       self.assertFalse(solar_globe.update(self.source, None, scale()))
 
-  def test_grid_direction_comes_from_the_balance(self):
-    for grid in (2, -2):
-      buying = dict(FLOW, pvPower=0, loadPower=3, batteryPower=-1, gridPower=grid)
-      self.assertEqual(sigenergy.parse_flow(buying).grid_export, -2)
-      selling = dict(FLOW, pvPower=4, loadPower=1, batteryPower=1, gridPower=grid)
-      self.assertEqual(sigenergy.parse_flow(selling).grid_export, 2)
-
-  def test_missing_reading_is_an_error(self):
-    with self.assertRaises(sigenergy.SigenergyError):
-      sigenergy.parse_flow(dict(FLOW, gridPower=None))
+  def test_missing_register_is_an_error(self):
+    del self.server.registers[30194]
+    with self.assertRaisesRegex(sigenergy.SigenergyError, '30194'):
+      self.source.get_power_flow()
 
 
 if __name__ == '__main__':
