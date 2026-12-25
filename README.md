@@ -10,9 +10,17 @@ Turn your LIFX smart globe into a solar, battery and grid indicator!
 | Freezing to ice | Selling more than 2 kW |
 | White | Nothing to or from the grid. Warm white means the battery is low, cool white means it is full |
 
+Outside the fire and ice animations, a bright band climbs while the battery charges and
+sinks while it discharges. The faster it moves, the more power is going in or out.
+It stays still when the battery is idle.
+
 The brightness shows how much power your house is using, except during the fire
 and ice animations. Change when those start with `fire_above` and `ice_above` in
-`settings.ini`. They need a light with a grid of zones, such as a LIFX Candle.
+`settings.ini`, and how fast the light climbs and sinks with `max_battery`. The
+animations need a light with a grid of zones, such as a LIFX Candle.
+
+The globe runs the fire and the ice shimmer by itself. The climbing and sinking is
+sent to it ten times a second, so it only moves while `solar_globe.py` is running.
 
 Works with Sigenergy systems, read directly over your home network. Solar from
 another brand of inverter is included if it shows up in your mySigen app.

@@ -1,8 +1,10 @@
 import configparser
+import dataclasses
 import socket
 import socketserver
 import struct
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -72,6 +74,7 @@ class LightTest(unittest.TestCase):
     self.addCleanup(globe.sock.close)
     light = lifxpwrmtr.Light(MAC)
     light.address = globe.address
+    self.addCleanup(lambda: light.wave_sock and light.wave_sock.close())
     return light
 
   def test_header_is_the_size_lifx_defines(self):
@@ -81,14 +84,14 @@ class LightTest(unittest.TestCase):
     globe = FakeGlobe()
     light = self.light(globe)
     for flow in solar_globe.SAMPLES.values():
-      solar_globe.show(light, flow, scale())
+      solar_globe.show(light, dataclasses.replace(flow, battery=0), scale())
     hue = [round(c[0] / 65535 * 360) for c in globe.colours]
     saturation = [c[1] for c in globe.colours]
     brightness = [round(c[2] / 655.35) for c in globe.colours]
     kelvin = [c[3] for c in globe.colours]
-    self.assertEqual(hue, [176, 225, 0, 0, 48, 0, 20])
-    self.assertEqual(saturation, [65535, 65535, 0, 0, 65535, 65535, 65535])
-    self.assertEqual(brightness, [13, 40, 25, 25, 38, 56, 100])
+    self.assertEqual(hue, [176, 225, 0, 0, 48, 0, 20, 0, 0, 0, 0])
+    self.assertEqual(saturation, [65535, 65535, 0, 0, 65535, 65535, 65535, 0, 0, 0, 0])
+    self.assertEqual(brightness, [13, 40, 25, 25, 38, 56, 100, 13, 13, 10, 62])
     self.assertGreater(kelvin[2], kelvin[3])
 
   def test_high_load_is_capped(self):
@@ -121,6 +124,117 @@ class LightTest(unittest.TestCase):
     self.assertEqual(globe.zones[0][:25], [water] * 25)
     self.assertEqual(self.grid(light, 1.7), 'green to blue')
     self.assertEqual(globe.running, 0)
+
+  def battery(self, light, kw, grid=0):
+    return solar_globe.show(light, PowerFlow(0, 4, grid, kw, 50), scale())
+
+  def brightest_rows(self, globe, light, seconds):
+    """How many rows up the brightest one is, for each frame sent."""
+    globe.zones.clear()
+    solar_globe.animate_for(seconds, light)
+    rows = [[zones[row * 5][2] for row in range(6)] for zones in globe.zones]
+    return [5 - row.index(max(row)) for row in rows]
+
+  @mock.patch.object(lifxpwrmtr, 'FRAME', 0.02)
+  @mock.patch.object(lifxpwrmtr, 'WAVE_EASE', 0.01)
+  def test_wave_climbs_when_charging_and_sinks_when_discharging(self):
+    globe = FakeGlobe()
+    light = self.light(globe)
+    self.assertEqual(self.battery(light, 5), 'white, filling')
+    rows = self.brightest_rows(globe, light, 1.4)[3:]
+    self.assertEqual(rows, sorted(rows))
+    self.assertGreaterEqual(rows[-1] - rows[0], 3)
+    self.assertEqual(self.battery(light, -5), 'white, emptying')
+    rows = self.brightest_rows(globe, light, 0.9)
+    self.assertEqual(rows, sorted(rows, reverse=True))
+    self.assertGreaterEqual(rows[0] - rows[-1], 2)
+    self.assertEqual(len(globe.colours), 1)  # the wave was not interrupted
+
+  def test_one_odd_battery_reading_is_ignored(self):
+    light = self.light(FakeGlobe())
+    recent = solar_globe.deque(maxlen=3)
+    speeds = []
+    with self.assertLogs('solar_globe', 'INFO'):
+      for kw in (0.03, 0.03, 1.78, 0.05, -1, -1):
+        self.assertTrue(solar_globe.update(
+            lambda: PowerFlow(0, 1, -1, kw, 50), light, scale(), recent))
+        speeds.append(light.speed)
+    self.assertEqual(speeds[:5], [0] * 5)
+    self.assertLess(speeds[5], 0)
+
+  def test_band_stands_out_and_keeps_the_overall_brightness(self):
+    def rows(brightness, depth):
+      frame = lifxpwrmtr.wave_frame((0, 0, brightness, 4000), 2, depth)
+      return [zone[2] for zone in frame[::5]]
+    self.assertEqual(rows(26, 0), [26] * 6)
+    wave = rows(26, 1)
+    self.assertGreater(max(wave), 20 * min(wave))
+    self.assertAlmostEqual(sum(wave) / 6, 26, delta=8)
+    self.assertEqual(max(rows(90, 1)), 100)
+
+  def test_speed_follows_battery_power(self):
+    speeds = [solar_globe.battery_speed(kw, scale()) for kw in (0.05, 0.2, 2, 5, 9)]
+    self.assertEqual(speeds[0], 0)
+    self.assertEqual(speeds, sorted(speeds))
+    self.assertEqual(speeds[3:], [solar_globe.FASTEST] * 2)
+    self.assertEqual(solar_globe.battery_speed(-2, scale()), -speeds[2])
+
+  def test_wave_takes_on_a_new_colour(self):
+    globe = FakeGlobe()
+    light = self.light(globe)
+    with mock.patch.object(lifxpwrmtr, 'WAVE_EASE', 0.01):
+      self.battery(light, 1, grid=-1)
+      self.battery(light, 1, grid=1)
+      self.brightest_rows(globe, light, 0.5)
+    self.assertEqual(round(globe.zones[-1][0][0] / 65535 * 360), 160)
+
+  def test_wave_stops_when_the_battery_is_idle(self):
+    globe = FakeGlobe()
+    light = self.light(globe)
+    self.battery(light, 1)
+    self.assertEqual(self.battery(light, 0), 'white')
+    self.assertEqual(len(globe.colours), 2)
+    self.assertEqual(self.brightest_rows(globe, light, 0.3), [])
+
+  def test_fire_replaces_the_wave_and_the_wave_returns(self):
+    globe = FakeGlobe()
+    light = self.light(globe)
+    self.battery(light, -1)
+    self.assertEqual(self.battery(light, -1, grid=-6), 'on fire')
+    self.assertEqual(self.brightest_rows(globe, light, 0.3), [])
+    self.battery(light, -1, grid=-1)
+    self.assertEqual(globe.running, 0)
+    self.assertTrue(self.brightest_rows(globe, light, 0.3))
+
+  def test_wave_gives_up_when_the_light_is_gone(self):
+    globe = FakeGlobe()
+    light = self.light(globe)
+    self.battery(light, 1)
+    globe.ignore = 99
+    with (mock.patch.object(lifxpwrmtr, 'WAVE_TIMEOUT', 0.1),
+          self.assertLogs('solar_globe', 'WARNING')):
+      solar_globe.animate_for(0.5, light)
+    globe.ignore = 0
+    self.battery(light, 1)
+    self.assertEqual(len(globe.colours), 2)
+
+  def test_keeps_moving_while_the_inverter_is_slow(self):
+    globe = FakeGlobe()
+    light = self.light(globe)
+    readings = []
+
+    class SlowSource:
+      def get_power_flow(self):
+        readings.append(len(globe.zones))
+        if len(readings) == 3:
+          raise KeyboardInterrupt
+        time.sleep(0.5)
+        return PowerFlow(0, 1, 0, -1, 50)
+
+    with self.assertLogs('solar_globe', 'INFO'), mock.patch('builtins.print'):
+      solar_globe.run(SlowSource(), light, scale(), 0.2)
+    self.assertGreaterEqual(readings[2] - readings[1], 3)
+    self.assertEqual(len(globe.colours), 2)  # left on a solid colour
 
   def test_fire_to_ice(self):
     globe = FakeGlobe()
@@ -207,7 +321,7 @@ class SigenergyTest(unittest.TestCase):
   def test_failed_reading_does_not_stop_the_loop(self):
     self.server.drop = 99
     with self.assertLogs('solar_globe', 'WARNING'):
-      self.assertFalse(solar_globe.update(self.source, None, scale()))
+      self.assertFalse(solar_globe.update(self.source.get_power_flow, None, scale(), []))
 
   def test_missing_register_is_an_error(self):
     del self.server.registers[30194]
