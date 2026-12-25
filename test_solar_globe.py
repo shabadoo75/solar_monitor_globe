@@ -162,6 +162,16 @@ class LightTest(unittest.TestCase):
     self.assertEqual(speeds[:5], [0] * 5)
     self.assertLess(speeds[5], 0)
 
+  def test_band_stands_out_and_keeps_the_overall_brightness(self):
+    def rows(brightness, depth):
+      frame = lifxpwrmtr.wave_frame((0, 0, brightness, 4000), 2, depth)
+      return [zone[2] for zone in frame[::5]]
+    self.assertEqual(rows(26, 0), [26] * 6)
+    wave = rows(26, 1)
+    self.assertGreater(max(wave), 20 * min(wave))
+    self.assertAlmostEqual(sum(wave) / 6, 26, delta=8)
+    self.assertEqual(max(rows(90, 1)), 100)
+
   def test_speed_follows_battery_power(self):
     speeds = [solar_globe.battery_speed(kw, scale()) for kw in (0.05, 0.2, 2, 5, 9)]
     self.assertEqual(speeds[0], 0)

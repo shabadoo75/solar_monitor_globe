@@ -10,7 +10,7 @@ Turn your LIFX smart globe into a solar, battery and grid indicator!
 | Freezing to ice | Selling more than 2 kW |
 | White | Nothing to or from the grid. Warm white means the battery is low, cool white means it is full |
 
-Outside the fire and ice animations, the light climbs while the battery charges and
+Outside the fire and ice animations, a bright band climbs while the battery charges and
 sinks while it discharges. The faster it moves, the more power is going in or out.
 It stays still when the battery is idle.
 

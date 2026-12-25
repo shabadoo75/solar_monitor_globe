@@ -61,8 +61,11 @@ SHIMMER_MS = 8000
 # The wave that climbs or sinks while the battery charges or discharges. No LIFX
 # effect does this on a globe, so each frame is sent separately
 FRAME = 0.1  # seconds between frames, LIFX allows 20 messages a second
-FRAME_FADE_MS = 400  # longer than a frame, because weak wifi can lose half of them
-WAVE_DEPTH = 0.75  # how much darker the wave is at its lowest, from 0 to 1
+FRAME_FADE_MS = 200  # longer than a frame, to smooth over late and lost ones
+# Brightness of the band and of the rest, compared to the same colour when solid. The
+# band is narrow, so the globe as a whole gives about as much light as before
+BAND = 2
+BACKGROUND = 0.05
 WAVE_EASE = 1  # seconds, roughly, for the wave to take on a new colour
 WAVE_TIMEOUT = 30  # seconds without an answer before giving up
 
@@ -110,13 +113,15 @@ def blend(old, new, amount):
 
 
 def wave_frame(color, height, depth):
-  """Zone colours for a wave with its brightest point this many rows up."""
+  """Zone colours for a bright band this many rows up. Depth is 0 for solid to 1."""
   hue, saturation, brightness, kelvin = color
   zones = []
   for row in range(ROWS):
     distance = (ROWS - 1 - row - height) / ROWS
-    dimming = depth * (1 - math.cos(2 * math.pi * distance)) / 2
-    zones += [(hue, saturation, brightness * (1 - dimming), kelvin)] * COLUMNS
+    band = ((1 + math.cos(2 * math.pi * distance)) / 2) ** 2  # squared to narrow it
+    level = BACKGROUND + (BAND - BACKGROUND) * band
+    row_brightness = min(100, brightness * (1 + depth * (level - 1)))
+    zones += [(hue, saturation, row_brightness, kelvin)] * COLUMNS
   return zones
 
 
@@ -137,7 +142,7 @@ class Wave:
     self.time = now
     amount = 1 - math.exp(-elapsed / WAVE_EASE)
     self.color = blend(self.color, self.target, amount)
-    self.depth += (WAVE_DEPTH - self.depth) * amount
+    self.depth += (1 - self.depth) * amount
     self.height = (self.height + speed * elapsed) % ROWS
 
 
