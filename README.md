@@ -43,6 +43,30 @@ Check the globe with made-up readings, then start it for real:
 
 Stop it with Ctrl+C.
 
+## Keep it running
+
+To keep the globe up to date all the time, install the program on a computer that
+is always on, such as a Raspberry Pi. It needs Linux with systemd, and the Pi
+doesn't need git. From this folder, over SSH:
+
+    ./install.sh pi@raspberrypi
+
+That puts the program in `/opt/solar-globe` with a copy of your `settings.ini`,
+and starts it. It doesn't start again after a reboot unless you add `--boot`.
+Leave out `pi@raspberrypi` to install on the computer you are using.
+
+Run the same command again to update the program. That keeps the installed
+settings, so to change those, edit `/opt/solar-globe/settings.ini` there and run
+`sudo systemctl restart solar-globe`.
+
+Only one copy should control the globe, so don't also run `./solar_globe.py`.
+
+    sudo systemctl stop solar-globe        # on the Pi, stop it (or start it)
+    sudo systemctl disable solar-globe     # on the Pi, undo --boot
+    journalctl -u solar-globe -f           # on the Pi, see what it is doing
+    ./uninstall.sh pi@raspberrypi          # remove it, but keep its settings
+    ./uninstall.sh --purge pi@raspberrypi  # remove the settings too
+
 ## Tests
 
     python3 -m unittest
