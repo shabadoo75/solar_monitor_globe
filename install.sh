@@ -9,20 +9,20 @@ FILES='solar_globe.py lifxpwrmtr.py sigenergy.py settings.example.ini'
 
 usage() {
   cat <<END
-Usage: ./install.sh [--no-boot] [user@host]
+Usage: ./install.sh [--boot] [user@host]
 
 Installs on this computer, or on another one over SSH, such as pi@raspberrypi.
-The program starts straight away and at every boot. Run it again to update.
+The program starts straight away. Run it again to update.
 
-  --no-boot  install without starting now or at boot
+  --boot  also start the program at every boot
 END
 }
 
-boot=yes
+boot=no
 host=
 for arg in "$@"; do
   case $arg in
-    --no-boot) boot=no ;;
+    --boot) boot=yes ;;
     -h|--help) usage; exit ;;
     -*) usage >&2; exit 2 ;;
     *) [ -z "$host" ] || { usage >&2; exit 2; }; host=$arg ;;
@@ -40,7 +40,7 @@ if [ -n "$host" ]; then
         ssh "$host" 'd=$(mktemp -d) && tar -xf - -C "$d" && echo "$d"')
   [ -n "$tmp" ] || { echo "Could not copy the files to $host" >&2; exit 1; }
   option=
-  [ "$boot" = yes ] || option=--no-boot
+  [ "$boot" = no ] || option=--boot
   # -t lets sudo ask for a password
   exec ssh -t "$host" "'$tmp/install.sh' $option; status=\$?; rm -rf '$tmp'; exit \$status"
 fi
@@ -84,21 +84,20 @@ sudo systemctl daemon-reload
 
 echo "Installed in $DIR"
 
-if [ "$boot" = no ]; then
-  # Also applies when updating an installation that did start at boot
-  sudo systemctl disable --now "$SERVICE"
-  echo "Not started. Start it with: sudo systemctl start $SERVICE"
-  exit
-fi
+[ "$boot" = no ] || sudo systemctl enable "$SERVICE"
 
 for name in host mac; do
   if ! sudo grep -Eq "^$name *= *[^ ]" "$DIR/settings.ini"; then
     echo "Not started: fill in $name in $DIR/settings.ini, then run:"
-    echo "  sudo systemctl enable --now $SERVICE"
+    echo "  sudo systemctl start $SERVICE"
     exit
   fi
 done
 
-sudo systemctl enable "$SERVICE"
 sudo systemctl restart "$SERVICE"
-echo "Running now and at every boot. See what it is doing with: journalctl -u $SERVICE -f"
+if systemctl is-enabled --quiet "$SERVICE"; then
+  echo 'Running now and at every boot'
+else
+  echo 'Running now, but not started at boot. Add --boot for that.'
+fi
+echo "See what it is doing with: journalctl -u $SERVICE -f"
